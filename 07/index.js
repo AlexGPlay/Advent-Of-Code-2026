@@ -1,4 +1,5 @@
 import fs from 'fs'
+import { init, killThreads } from 'z3-solver'
 
 const getParsedElem = (line) => {
     const [key, ...rest] = line.split(' ')
@@ -46,6 +47,7 @@ const readData = () => {
     return { data }
 }
 
+// Part 1
 const findPositionRec = (data, position, positions = {}, searchStack = []) => {
     const dataInfo = data.filter(elem => elem.key === position)
     const hasAt = dataInfo.some(elem => elem.type === 'at')
@@ -88,4 +90,60 @@ const findPosition = (position) => {
 
 const part1 = () => findPosition('SHOVEL')
 
+// Part 2
+const findPositionWithZ3 = async (data, position) => {
+    const api = await init()
+
+    try {
+        const { Solver, Real, Or } = new api.Context('locations')
+        const solver = new Solver()
+        const positions = new Map()
+        const getPosition = (key) => {
+            if (!positions.has(key)) {
+                positions.set(key, [Real.const(`${key}_x`), Real.const(`${key}_y`)])
+            }
+            return positions.get(key)
+        }
+
+        for (const elem of data) {
+            const coords = getPosition(elem.key)
+            const dependencies = elem.dependencies.map(getPosition)
+
+            for (let axis = 0; axis < 2; axis++) {
+                if (elem.type === 'at') {
+                    solver.add(coords[axis].eq(elem.position[axis]))
+                }
+                else if (elem.type === 'from') {
+                    solver.add(coords[axis].eq(dependencies[0][axis].add(elem.position[axis])))
+                }
+                else if (elem.type === 'between') {
+                    solver.add(coords[axis].mul(2).eq(dependencies[0][axis].add(dependencies[1][axis])))
+                }
+            }
+        }
+
+        const target = getPosition(position)
+        await solver.check()
+        const model = solver.model()
+        const coords = target.map(coord => model.eval(coord, true))
+
+        // Other locations may be unknown, but the requested coordinates must be unique.
+        solver.add(Or(...target.map((coord, axis) => coord.neq(coords[axis]))))
+        await solver.check()
+        return coords.map(coord => {
+            const { numerator, denominator } = coord.value()
+            return denominator === 1n ? numerator.toString() : `${numerator}/${denominator}`
+        }).join(',')
+    } finally {
+        await killThreads(api.em)
+    }
+}
+
+const part2 = async () => {
+    const { data } = readData()
+    return findPositionWithZ3(data, 'X')
+}
+
+// General
 console.log(part1())
+console.log(await part2())
